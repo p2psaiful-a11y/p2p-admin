@@ -1,0 +1,35 @@
+# Quick self-hosting: `docker compose up -d` (edit the environment values first)
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: p2p_admin
+      POSTGRES_USER: p2p_user
+      POSTGRES_PASSWORD: CHANGE_ME_DB_PASSWORD
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: [db]
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://p2p_user:CHANGE_ME_DB_PASSWORD@db:5432/p2p_admin?schema=public
+      SESSION_SECRET: CHANGE_ME_TO_A_LONG_RANDOM_STRING
+      APP_URL: https://admin.example.com
+      UPLOAD_DIR: /app/storage/uploads
+      COOKIE_SECURE: "true"
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: ChangeThis123
+      CRON_SECRET: CHANGE_ME
+      DEMO_MODE: "false"
+    volumes:
+      - uploads:/app/storage/uploads
+      - ./backups:/app/backups
+
+volumes:
+  pgdata:
+  uploads:

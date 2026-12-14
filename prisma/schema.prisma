@@ -1,0 +1,645 @@
+// P2P Admin – database schema (PostgreSQL)
+// Run `npx prisma migrate deploy` on a new server to create all tables.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────── Enums ─────────────────────────
+
+enum Role {
+  ADMIN
+  MANAGER
+  EXECUTIVE
+}
+
+enum RequestStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  MORE_INFO_REQUIRED
+  APPROVED
+  REJECTED
+  PROCESSING
+  ON_HOLD
+  COMPLETED
+  CANCELLED
+}
+
+enum Priority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+  MORE_INFO
+  ON_HOLD
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIAL
+  PAID
+}
+
+enum StockMovementType {
+  IN
+  OUT
+  ADJUST
+}
+
+enum PettyCashType {
+  FUND_IN
+  EXPENSE
+  REFUND
+}
+
+enum UtilityType {
+  ELECTRICITY
+  GAS
+  WATER
+  INTERNET
+  TELEPHONE
+  OTHER
+}
+
+enum RecordStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum VehicleStatus {
+  AVAILABLE
+  ON_TRIP
+  IN_MAINTENANCE
+  INACTIVE
+}
+
+enum SimStatus {
+  ACTIVE
+  SUSPENDED
+  RETURNED
+  LOST
+}
+
+enum MaintenanceType {
+  SERVICING
+  REPAIR
+  PARTS
+  INSPECTION
+}
+
+// ───────────────────────── Organisation ─────────────────────────
+
+model Concern {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  code        String   @unique
+  description String?
+  address     String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users          User[]
+  requests       Request[]
+  expenses       Expense[]
+  purchases      Purchase[]
+  vehicles       Vehicle[]
+  utilityBills   UtilityBill[]
+  simCards       SimCard[]
+  stockMovements StockMovement[]
+  pettyCashTxns  PettyCashTransaction[]
+  fuelRecords    FuelRecord[]
+}
+
+model Department {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  users    User[]
+  requests Request[]
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  passwordHash  String
+  role          Role      @default(EXECUTIVE)
+  phone         String?
+  designation   String?
+  isActive      Boolean   @default(true)
+  // Extra permissions granted to an Executive by Admin (see src/lib/permissions.ts)
+  permissions   String[]  @default([])
+  // Manager approval authority in BDT. null = unlimited.
+  approvalLimit Decimal?  @db.Decimal(14, 2)
+  concernId     String?
+  departmentId  String?
+  failedLogins  Int       @default(0)
+  lockedUntil   DateTime?
+  lastLoginAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  concern    Concern?    @relation(fields: [concernId], references: [id])
+  department Department? @relation(fields: [departmentId], references: [id])
+
+  sessions          Session[]
+  requests          Request[]               @relation("Requester")
+  assignedRequests  Request[]               @relation("AssignedTo")
+  approvedRequests  Request[]               @relation("ApprovedBy")
+  statusChanges     RequestStatusHistory[]
+  approvals         Approval[]
+  comments          RequestComment[]
+  notifications     Notification[]
+  activityLogs      ActivityLog[]
+  attachments       Attachment[]
+  expensesCreated   Expense[]
+  purchasesCreated  Purchase[]
+  stockMovements    StockMovement[]
+  pettyCashTxns     PettyCashTransaction[]
+  simCards          SimCard[]
+  fuelRecords       FuelRecord[]
+  maintenanceLogs   VehicleMaintenance[]
+  utilityBills      UtilityBill[]
+
+  @@index([role])
+  @@index([concernId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ───────────────────────── Categories & Requests ─────────────────────────
+
+model Category {
+  id              String  @id @default(cuid())
+  code            String  @unique // "01".."16"
+  slug            String  @unique
+  name            String
+  description     String?
+  icon            String  // lucide icon name
+  tracksInventory Boolean @default(false)
+  isActive        Boolean @default(true)
+  sortOrder       Int     @default(0)
+
+  requests        Request[]
+  expenses        Expense[]
+  purchases       Purchase[]
+  inventoryItems  InventoryItem[]
+}
+
+model RequestCounter {
+  year Int @id
+  last Int @default(0)
+}
+
+model Request {
+  id              String        @id @default(cuid())
+  trackingId      String        @unique // P2P-ADM-2026-0001
+  title           String
+  description     String
+  concernId       String
+  categoryId      String
+  requesterId     String
+  departmentId    String?
+  priority        Priority      @default(NORMAL)
+  quantity        Int?
+  estimatedBudget Decimal       @default(0) @db.Decimal(14, 2)
+  approvedBudget  Decimal?      @db.Decimal(14, 2)
+  actualCost      Decimal?      @db.Decimal(14, 2)
+  requiredDate    DateTime?
+  status          RequestStatus @default(SUBMITTED)
+  // Category-specific fields (destination, passengers, airline …) – see src/lib/category-fields.ts
+  details         Json          @default("{}")
+  progress        Int           @default(0) // processing progress 0-100
+  processingNotes String?
+  completionNotes String?
+  assignedToId    String?
+  vendorId        String?
+  approvedById    String?
+  approvedAt      DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  concern    Concern     @relation(fields: [concernId], references: [id])
+  category   Category    @relation(fields: [categoryId], references: [id])
+  requester  User        @relation("Requester", fields: [requesterId], references: [id])
+  department Department? @relation(fields: [departmentId], references: [id])
+  assignedTo User?       @relation("AssignedTo", fields: [assignedToId], references: [id])
+  approvedBy User?       @relation("ApprovedBy", fields: [approvedById], references: [id])
+  vendor     Vendor?     @relation(fields: [vendorId], references: [id])
+
+  statusHistory  RequestStatusHistory[]
+  approvals      Approval[]
+  comments       RequestComment[]
+  expenses       Expense[]
+  purchases      Purchase[]
+  stockMovements StockMovement[]
+  pettyCashTxns  PettyCashTransaction[]
+
+  @@index([status])
+  @@index([concernId])
+  @@index([categoryId])
+  @@index([requesterId])
+  @@index([createdAt])
+}
+
+model RequestStatusHistory {
+  id          String         @id @default(cuid())
+  requestId   String
+  fromStatus  RequestStatus?
+  toStatus    RequestStatus
+  note        String?
+  changedById String
+  createdAt   DateTime       @default(now())
+
+  request   Request @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  changedBy User    @relation(fields: [changedById], references: [id])
+
+  @@index([requestId])
+}
+
+model Approval {
+  id             String           @id @default(cuid())
+  requestId      String
+  decision       ApprovalDecision
+  comment        String?
+  approvedAmount Decimal?         @db.Decimal(14, 2)
+  decidedById    String
+  createdAt      DateTime         @default(now())
+
+  request   Request @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  decidedBy User    @relation(fields: [decidedById], references: [id])
+
+  @@index([requestId])
+}
+
+model RequestComment {
+  id        String   @id @default(cuid())
+  requestId String
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  request Request @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorId], references: [id])
+
+  @@index([requestId])
+}
+
+// ───────────────────────── Vendors, Purchases, Inventory ─────────────────────────
+
+model Vendor {
+  id              String       @id @default(cuid())
+  name            String
+  companyName     String?
+  contactPerson   String?
+  phone           String?
+  email           String?
+  address         String?
+  serviceCategory String?
+  paymentInfo     String?
+  notes           String?
+  status          RecordStatus @default(ACTIVE)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  requests     Request[]
+  purchases    Purchase[]
+  expenses     Expense[]
+  maintenance  VehicleMaintenance[]
+  utilityBills UtilityBill[]
+}
+
+model Purchase {
+  id            String        @id @default(cuid())
+  refNo         String        @unique
+  requestId     String?
+  vendorId      String?
+  concernId     String
+  categoryId    String
+  purchaseDate  DateTime
+  totalAmount   Decimal       @db.Decimal(14, 2)
+  paymentStatus PaymentStatus @default(UNPAID)
+  notes         String?
+  createdById   String
+  createdAt     DateTime      @default(now())
+
+  request   Request?       @relation(fields: [requestId], references: [id])
+  vendor    Vendor?        @relation(fields: [vendorId], references: [id])
+  concern   Concern        @relation(fields: [concernId], references: [id])
+  category  Category       @relation(fields: [categoryId], references: [id])
+  createdBy User           @relation(fields: [createdById], references: [id])
+  items     PurchaseItem[]
+  expense   Expense?
+  stockIns  StockMovement[]
+}
+
+model PurchaseItem {
+  id          String  @id @default(cuid())
+  purchaseId  String
+  itemId      String?
+  description String
+  quantity    Int
+  unitPrice   Decimal @db.Decimal(14, 2)
+  total       Decimal @db.Decimal(14, 2)
+
+  purchase Purchase       @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  item     InventoryItem? @relation(fields: [itemId], references: [id])
+}
+
+model InventoryItem {
+  id             String   @id @default(cuid())
+  name           String
+  sku            String   @unique
+  categoryId     String
+  unit           String   @default("pcs")
+  quantityOnHand Int      @default(0)
+  reorderLevel   Int      @default(5)
+  unitCost       Decimal  @default(0) @db.Decimal(14, 2)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  category      Category        @relation(fields: [categoryId], references: [id])
+  movements     StockMovement[]
+  purchaseItems PurchaseItem[]
+}
+
+model StockMovement {
+  id           String            @id @default(cuid())
+  itemId       String
+  type         StockMovementType
+  quantity     Int
+  balanceAfter Int
+  concernId    String?
+  requestId    String?
+  purchaseId   String?
+  note         String?
+  createdById  String
+  createdAt    DateTime          @default(now())
+
+  item      InventoryItem @relation(fields: [itemId], references: [id])
+  concern   Concern?      @relation(fields: [concernId], references: [id])
+  request   Request?      @relation(fields: [requestId], references: [id])
+  purchase  Purchase?     @relation(fields: [purchaseId], references: [id])
+  createdBy User          @relation(fields: [createdById], references: [id])
+
+  @@index([itemId])
+}
+
+// ───────────────────────── Expenses & Petty cash ─────────────────────────
+
+model Expense {
+  id            String        @id @default(cuid())
+  refNo         String        @unique
+  description   String
+  amount        Decimal       @db.Decimal(14, 2)
+  expenseDate   DateTime
+  paymentStatus PaymentStatus @default(PAID)
+  paymentMethod String?
+  concernId     String
+  categoryId    String
+  vendorId      String?
+  requestId     String?
+  purchaseId    String?       @unique
+  createdById   String
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  concern   Concern   @relation(fields: [concernId], references: [id])
+  category  Category  @relation(fields: [categoryId], references: [id])
+  vendor    Vendor?   @relation(fields: [vendorId], references: [id])
+  request   Request?  @relation(fields: [requestId], references: [id])
+  purchase  Purchase? @relation(fields: [purchaseId], references: [id])
+  createdBy User      @relation(fields: [createdById], references: [id])
+
+  fuelRecord    FuelRecord?
+  maintenance   VehicleMaintenance?
+  utilityBill   UtilityBill?
+  pettyCashTxn  PettyCashTransaction?
+
+  @@index([expenseDate])
+  @@index([concernId])
+  @@index([categoryId])
+}
+
+model PettyCashTransaction {
+  id           String        @id @default(cuid())
+  type         PettyCashType
+  amount       Decimal       @db.Decimal(14, 2)
+  balanceAfter Decimal       @db.Decimal(14, 2)
+  description  String
+  txnDate      DateTime
+  concernId    String?
+  requestId    String?
+  expenseId    String?       @unique
+  createdById  String
+  createdAt    DateTime      @default(now())
+
+  concern   Concern? @relation(fields: [concernId], references: [id])
+  request   Request? @relation(fields: [requestId], references: [id])
+  expense   Expense? @relation(fields: [expenseId], references: [id])
+  createdBy User     @relation(fields: [createdById], references: [id])
+
+  @@index([txnDate])
+}
+
+// ───────────────────────── Vehicles ─────────────────────────
+
+model Vehicle {
+  id              String        @id @default(cuid())
+  registrationNo  String        @unique
+  model           String
+  vehicleType     String        @default("Car")
+  fuelType        String        @default("Octane")
+  seatCapacity    Int?
+  concernId       String?
+  driverName      String?
+  driverPhone     String?
+  status          VehicleStatus @default(AVAILABLE)
+  nextServiceDate DateTime?
+  notes           String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  concern     Concern?             @relation(fields: [concernId], references: [id])
+  fuelRecords FuelRecord[]
+  maintenance VehicleMaintenance[]
+}
+
+model FuelRecord {
+  id          String   @id @default(cuid())
+  vehicleId   String
+  concernId   String?
+  fillDate    DateTime
+  fuelType    String
+  quantity    Decimal  @db.Decimal(10, 2) // litres
+  unitPrice   Decimal  @db.Decimal(10, 2)
+  totalCost   Decimal  @db.Decimal(14, 2)
+  odometer    Int?
+  station     String?
+  expenseId   String?  @unique
+  createdById String
+  createdAt   DateTime @default(now())
+
+  vehicle   Vehicle  @relation(fields: [vehicleId], references: [id])
+  concern   Concern? @relation(fields: [concernId], references: [id])
+  expense   Expense? @relation(fields: [expenseId], references: [id])
+  createdBy User     @relation(fields: [createdById], references: [id])
+
+  @@index([vehicleId])
+  @@index([fillDate])
+}
+
+model VehicleMaintenance {
+  id              String          @id @default(cuid())
+  vehicleId       String
+  serviceDate     DateTime
+  type            MaintenanceType
+  description     String
+  partsCost       Decimal         @default(0) @db.Decimal(14, 2)
+  labourCost      Decimal         @default(0) @db.Decimal(14, 2)
+  totalCost       Decimal         @db.Decimal(14, 2)
+  vendorId        String?
+  odometer        Int?
+  nextServiceDate DateTime?
+  expenseId       String?         @unique
+  createdById     String
+  createdAt       DateTime        @default(now())
+
+  vehicle   Vehicle  @relation(fields: [vehicleId], references: [id])
+  vendor    Vendor?  @relation(fields: [vendorId], references: [id])
+  expense   Expense? @relation(fields: [expenseId], references: [id])
+  createdBy User     @relation(fields: [createdById], references: [id])
+
+  @@index([vehicleId])
+}
+
+// ───────────────────────── Utilities & SIM ─────────────────────────
+
+model UtilityBill {
+  id          String        @id @default(cuid())
+  utilityType UtilityType
+  concernId   String
+  vendorId    String?
+  accountNo   String?
+  billMonth   DateTime // first day of the bill month
+  amount      Decimal       @db.Decimal(14, 2)
+  dueDate     DateTime
+  paidDate    DateTime?
+  status      PaymentStatus @default(UNPAID)
+  notes       String?
+  expenseId   String?       @unique
+  createdById String
+  createdAt   DateTime      @default(now())
+
+  concern   Concern  @relation(fields: [concernId], references: [id])
+  vendor    Vendor?  @relation(fields: [vendorId], references: [id])
+  expense   Expense? @relation(fields: [expenseId], references: [id])
+  createdBy User     @relation(fields: [createdById], references: [id])
+
+  @@index([dueDate])
+}
+
+model SimCard {
+  id           String    @id @default(cuid())
+  mobileNumber String    @unique
+  operator     String
+  userId       String?
+  concernId    String?
+  monthlyLimit Decimal   @default(0) @db.Decimal(10, 2)
+  monthlyBill  Decimal   @default(0) @db.Decimal(10, 2)
+  assignedDate DateTime?
+  status       SimStatus @default(ACTIVE)
+  notes        String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  user    User?    @relation(fields: [userId], references: [id])
+  concern Concern? @relation(fields: [concernId], references: [id])
+}
+
+// ───────────────────────── Files, notifications, audit ─────────────────────────
+
+model Attachment {
+  id           String   @id @default(cuid())
+  entityType   String // "request" | "expense" | "utilityBill" | "pettyCash" | "purchase"
+  entityId     String
+  kind         String   @default("SUPPORTING") // SUPPORTING | QUOTATION | INVOICE | RECEIPT | TICKET | BILL
+  fileName     String
+  storageKey   String   @unique
+  mimeType     String
+  size         Int
+  uploadedById String
+  createdAt    DateTime @default(now())
+
+  uploadedBy User @relation(fields: [uploadedById], references: [id])
+
+  @@index([entityType, entityId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  message   String
+  link      String?
+  isRead    Boolean  @default(false)
+  dedupeKey String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, isRead])
+}
+
+// Append-only. UPDATE and DELETE are blocked by a database trigger (see migrations).
+model ActivityLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  action      String
+  entityType  String
+  entityId    String?
+  description String
+  metadata    Json?
+  ip          String?
+  createdAt   DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
