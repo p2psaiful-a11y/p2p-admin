@@ -151,6 +151,16 @@ Edit the values in `docker-compose.yml`, then `docker compose up -d`. It runs Po
 applies migrations, creates the first admin and stores uploads in a named volume.
 Put Nginx/HTTPS in front as above.
 
+### Free trial hosting (Render + Neon)
+
+1. Create a free PostgreSQL database at neon.tech (region Singapore). Copy the **direct** connection string (not the `-pooler` one).
+2. At render.com: New > Blueprint > choose this GitHub repo. `render.yaml` sets everything up.
+3. Fill in `DATABASE_URL`, `APP_URL` (your `https://….onrender.com` address), `ADMIN_EMAIL`, `ADMIN_PASSWORD`, then deploy.
+
+Free-tier limits: the app sleeps after 15 minutes without visitors (first load then takes ~1 minute), and
+uploaded attachments are lost whenever the app redeploys or restarts, because the free plan has no disk.
+Use a paid plan with a disk, or your own server, for real attachments.
+
 ### Shared hosting / Node hosting panels (cPanel "Setup Node.js App", etc.)
 
 Any host that runs Node 20+ and gives you a PostgreSQL database works: set the env vars in the
