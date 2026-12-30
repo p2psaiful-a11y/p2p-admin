@@ -11,7 +11,7 @@ so it runs on any Hostinger web plan. The Next.js app in the repository root is 
    A P2P Admin backup can be loaded there. If `inc/import.json` exists it is used, then deleted.
 
 ## Update
-Replace every file except `inc/config.php` and `storage/`.
+Replace every file except `inc/config.php`, `inc/mailbox.php` and `storage/`.
 
 ## Backup
 Settings > Download backup saves all records as JSON (no passwords, scans or profile photos). Only the main admin's
@@ -20,6 +20,13 @@ Hostinger's own backups cover both files and database.
 
 ## Lost main admin password
 Create `inc/reset.txt` holding only the new password, then open `login.php`. The file is deleted after use.
+
+## Email verification
+The main admin sets the sending mailbox and turns this on under Settings > Email verification. It is off until then.
+When on, a user's first sign-in needs a 6-digit code sent to the email an admin entered for them. A changed address is
+verified again. The main admin is never asked. An Admin can press Mark verified in the users list if an email doesn't arrive.
+People already signed in stay signed in and are asked at their next sign-in. The mailbox password is in
+`inc/mailbox.php` on the server only; it is not in backups. If sending breaks, turn the check off in Settings.
 
 ## Permissions
 Only the main admin (the account made during setup) can see the activity log. The server does not send it to anyone else.

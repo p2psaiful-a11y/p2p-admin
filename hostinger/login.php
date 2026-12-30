@@ -30,7 +30,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     elseif (!with_role($u)) $err = 'Your access has been turned off. Please contact an admin.';
     else {
       session_regenerate_id(true); q('DELETE FROM p2p_attempts WHERE k=?', [$kl]);
-      $_SESSION = ['uid' => $u->id, 'sver' => (int) $u->sver, 'csrf' => bin2hex(random_bytes(24))];
+      if (needs_verify($u)) { // right password, but the email is not verified yet: no access until the code is entered
+        $_SESSION = ['pend' => $u->id, 'sver' => (int) $u->sver, 'pt' => now_ms(), 'vt' => bin2hex(random_bytes(24))];
+        $c = code_row($u->id); // signing in again soon keeps the code that is already in the inbox
+        if (empty($c->h) || now_ms() - $c->s > CODE_GAP) try { send_code($u->id); } catch (Denied $e) { $_SESSION['err'] = $e->getMessage(); }
+        header('Location: verify.php'); exit;
+      }
+      sign_in_session($u);
       header('Location: index.php'); exit;
     }
   }

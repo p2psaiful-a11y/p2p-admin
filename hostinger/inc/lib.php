@@ -28,6 +28,8 @@ const REQ_BODY = ['hod','concernId','title','dept','priority','due','desc','item
 
 final class Denied extends RuntimeException {}
 
+require_once __DIR__ . '/verify.php';
+
 function installed(): bool { return is_file(__DIR__ . '/config.php'); }
 function now_ms(): int { return (int) floor(microtime(true) * 1000); }
 function new_id(string $p = ''): string { return $p . bin2hex(random_bytes(9)); }
@@ -111,6 +113,7 @@ function with_role(stdClass $u): ?stdClass {
   $u->limit = $u->role === 'manager' ? n($s->approvalLimit ?? 0) : 0.0;
   return in_array($u->role, ['admin','manager','executive'], true) ? $u : null;
 }
+function sign_in_session(stdClass $u): void { $_SESSION = ['uid' => $u->id, 'sver' => (int) $u->sver, 'csrf' => bin2hex(random_bytes(24))]; }
 function security_headers(string $csp): void {
   header('X-Content-Type-Options: nosniff');
   header('X-Frame-Options: DENY');
