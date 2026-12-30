@@ -1,0 +1,9 @@
+Options -Indexes
+DirectoryIndex index.php
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteRule ^(inc|storage|app)(/|$) - [F,L]
+</IfModule>
+<FilesMatch "\.(json|sql|md|txt|log|ini|html)$">
+  Require all denied
+</FilesMatch>
