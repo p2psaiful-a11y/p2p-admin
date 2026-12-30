@@ -23,6 +23,7 @@ const MGR_UPDATE = [
   'bills' => ['paid','paidOn','expId','amount'],
   'requests' => ['status','updAt','statusAt','hist','approved','assignedTo','vendorId','items','actual','hod'],
 ];
+const HOD_OPEN = ['SUBMITTED','MORE_INFO','UNDER_REVIEW','ON_HOLD']; // the signed copy can change until the Admin approval
 const REQ_BODY = ['hod','concernId','title','dept','priority','due','desc','items','cat','est','status','statusAt','updAt','hist'];
 
 final class Denied extends RuntimeException {}
@@ -171,6 +172,63 @@ function check_scan(stdClass $u, ?stdClass $new, ?stdClass $old): void {
   $f = valid_id($id) ? q('SELECT by_id FROM p2p_files WHERE id=?', [$id])->fetch() : null;
   if (!$f || ($f->by_id !== $u->id && $u->role !== 'admin')) throw new Denied('Please attach the signed copy again.');
 }
+/* Text, dates and numbers a requester sends, cut to what the page expects. A malformed record can then never break the page for others. */
+function clean_items($items): array {
+  if (!is_array($items) || !$items) throw new Denied('Add at least one item.');
+  if (count($items) > 200) throw new Denied('A request can hold at most 200 items.');
+  $txt = fn($v, int $n) => is_scalar($v) ? mb_substr(trim((string) $v), 0, $n) : '';
+  $flat = function ($o) use ($txt): stdClass {
+    $r = new stdClass;
+    if ($o instanceof stdClass) foreach ($o as $k => $v) if (preg_match('/^\w{1,40}$/', (string) $k)) $r->$k = is_int($v) || is_float($v) ? $v : $txt($v, 2000);
+    return $r;
+  };
+  $out = [];
+  foreach ($items as $it) {
+    if (!$it instanceof stdClass) throw new Denied('One of the items could not be read.');
+    $name = $txt($it->name ?? '', 140); $cat = $txt($it->cat ?? '', 40);
+    if ($name === '' || !preg_match('/^[a-z-]+$/', $cat) || n($it->qty ?? 0) <= 0) throw new Denied('Each item needs a category, a name and a quantity.');
+    $x = (object) ['cat' => $cat, 'name' => $name, 'qty' => n($it->qty) + 0, 'unit' => $txt($it->unit ?? '', 40), 'est' => max(0, n($it->est ?? 0)) + 0, 'details' => $flat($it->details ?? null)];
+    if (isset($it->proc)) $x->proc = $flat($it->proc);
+    if (isset($it->actual)) $x->actual = n($it->actual) + 0;
+    if (($it->fromStock ?? null) instanceof stdClass) $x->fromStock = $flat($it->fromStock);
+    $out[] = $x;
+  }
+  return $out;
+}
+function clean_body(stdClass $d): void {
+  foreach (['title' => 500, 'dept' => 120, 'priority' => 20, 'desc' => 5000] as $k => $len)
+    if (property_exists($d, $k)) $d->$k = is_scalar($d->$k) ? mb_substr((string) $d->$k, 0, $len) : '';
+  if (property_exists($d, 'due') && !(is_string($d->due) && preg_match('/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/', $d->due))) $d->due = '';
+  if (property_exists($d, 'items')) {
+    $d->items = clean_items($d->items); $d->cat = $d->items[0]->cat;
+    $d->est = array_sum(array_map(fn($i) => $i->est, $d->items));
+  }
+}
+function clean_hod(stdClass $u, stdClass $d, ?stdClass $old): void {
+  if (!property_exists($d, 'hod') || $d->hod === null) return;
+  $h = $d->hod; $s = $h->scan ?? null;
+  if (!$h instanceof stdClass) throw new Denied('Please attach the signed copy again.');
+  $d->hod = (object) ['name' => is_scalar($h->name ?? '') ? mb_substr((string) ($h->name ?? ''), 0, 80) : ''];
+  if (!$s instanceof stdClass || !valid_id($s->id ?? null)) return;
+  if ($s->id === ($old->hod->scan->id ?? null)) { $d->hod->scan = $old->hod->scan; return; }
+  $f = q('SELECT name,type,size FROM p2p_files WHERE id=?', [$s->id])->fetch();
+  $d->hod->scan = (object) ['id' => $s->id, 'type' => $f->type, 'name' => $f->name, 'size' => (int) $f->size, 'by' => $u->id, 'at' => now_ms()];
+}
+/* While processing, a manager records costs, stock and processing details. What was asked for stays as it was approved. */
+function keep_items(array $old, $new): array {
+  if (!is_array($new) || count($new) !== count($old)) throw new Denied('The items of this request cannot be changed now.');
+  $new = clean_items($new);
+  foreach ($old as $i => $o) {
+    $x = clone $o;
+    foreach (['actual', 'proc', 'fromStock'] as $k) if (isset($new[$i]->$k)) $x->$k = $new[$i]->$k;
+    $old[$i] = $x;
+  }
+  return $old;
+}
+function check_amounts(stdClass $d): void {
+  foreach (['amount','qty','price','total','value','cost','litres','odo','opening'] as $k)
+    if (isset($d->$k) && $d->$k !== '' && (!is_numeric($d->$k) || $d->$k < 0)) throw new Denied('Amounts and quantities cannot be negative.');
+}
 function strip_costs(stdClass $d): void {
   foreach (is_array($d->items ?? null) ? $d->items : [] as $it) if ($it instanceof stdClass) unset($it->actual, $it->fromStock, $it->proc);
 }
@@ -200,13 +258,17 @@ function write_set(stdClass $u, string $path, stdClass $d, int $rev): array {
       if (empty($d->hod->scan->id)) throw new Denied('Attach the HOD signed copy first.');
     }
     need_concern($d);
-    if (!is_array($d->items ?? null) || !$d->items) throw new Denied('Add at least one item.');
     if (!preg_match('/^P2P-ADM-\d{4}-\d{4,}$/', (string) ($d->tid ?? ''))) throw $no;
-    check_scan($u, $d, null); strip_costs($d);
+    foreach (q("SELECT data FROM p2p_docs WHERE coll='requests' AND deleted=0 AND data LIKE ?", ['%"' . $d->tid . '"%']) as $r)
+      if ((json_decode($r->data)->tid ?? '') === $d->tid) throw new Denied('This tracking ID is already used. Please submit again.');
+    $in = $d; $d = new stdClass;
+    foreach (['tid','hod','concernId','title','dept','priority','due','desc','items','status','hist'] as $k) $d->$k = $in->$k ?? null;
+    check_scan($u, $d, null); clean_hod($u, $d, null); clean_body($d); strip_costs($d);
     $d->by = $u->id; $d->at = $d->updAt = $d->statusAt = now_ms(); $d->approved = 0; $d->actual = 0;
     $d->hist = merge_hist([], $d->hist ?? [], $u, 'SUBMITTED');
   } else {
     if (!$admin && ($old || !in_array($coll, MGR_CREATE, true) || $u->role !== 'manager')) throw $no;
+    if (!$admin) check_amounts($d);
     if (in_array($coll, ['expenses','petty','moves','fuel','purchases'], true)) { $d->by = $old->by ?? $u->id; $d->at = $old->at ?? now_ms(); }
   }
   doc_put($coll, $id, $d, $rev);
@@ -224,6 +286,7 @@ function write_update(stdClass $u, string $path, stdClass $p, ?stdClass $base, i
   if (!$admin) {
     if ($u->role !== 'manager' || array_diff($keys, MGR_UPDATE[$coll] ?? [])) throw $no;
     if ($coll === 'bills' && !empty($old->paid)) throw new Denied('This bill is already paid.');
+    if ($coll === 'items') { if (isset($p->price)) check_amounts((object) ['price' => $p->price]); } else check_amounts($p);
   }
   unset($p->by, $p->at);
   // Stock is applied as a change, so two people issuing at the same moment can't overwrite each other.
@@ -239,18 +302,21 @@ function write_update(stdClass $u, string $path, stdClass $p, ?stdClass $base, i
 function update_request(stdClass $u, string $id, stdClass $old, stdClass $p, array $keys, int $rev): array {
   $no = new Denied("You don't have permission to save this.");
   if (!req_visible($u, $old)) throw $no;
-  $prev = json_decode(jenc($old)); $from = $old->status; $to = $p->status ?? $from; $own = $old->by === $u->id;
+  $prev = json_decode(jenc($old)); $from = $old->status;
+  if (!isset($p->status)) unset($p->status);
+  $to = $p->status ?? $from; $own = $old->by === $u->id;
   $admin = $u->role === 'admin'; $mgr = $admin || $u->role === 'manager';
   $resubmit = $own && $from === 'MORE_INFO' && $to === 'SUBMITTED';
   $cancel = $own && in_array($from, ['SUBMITTED','MORE_INFO'], true) && $to === 'CANCELLED';
+  if (isset($p->status) && $to === $from) throw new Denied('This request has already moved to this step. Please check it again.');
   if ($to !== $from && !$resubmit && !$cancel && !($mgr && in_array($to, TRANS[$from] ?? [], true)) && !($admin && $from === 'MORE_INFO' && $to === 'SUBMITTED'))
     throw new Denied('This request has already moved to another step. Please check it again.');
   if (!$admin) {
     $ok = ['updAt'];
-    if ($mgr) $ok = MGR_UPDATE['requests'];
+    if ($mgr) $ok = array_diff(MGR_UPDATE['requests'], in_array($from, HOD_OPEN, true) ? [] : ['hod']);
     if ($resubmit) $ok = array_merge($ok, REQ_BODY);
     if ($cancel) $ok = array_merge($ok, ['status','statusAt','hist']);
-    if ($own && in_array($from, ['SUBMITTED','MORE_INFO','UNDER_REVIEW','ON_HOLD'], true)) $ok = array_merge($ok, ['hod','hist']);
+    if ($own && in_array($from, HOD_OPEN, true)) $ok = array_merge($ok, ['hod','hist']);
     if (array_diff($keys, $ok)) throw $no;
   }
   if ($u->role === 'executive') {
@@ -259,11 +325,17 @@ function update_request(stdClass $u, string $id, stdClass $old, stdClass $p, arr
     if (isset($p->items)) strip_costs($p);
   }
   if (isset($p->concernId)) need_concern($p);
-  if (isset($p->approved) && $to !== 'APPROVED' && !$admin) throw $no;
-  check_scan($u, $p, $prev);
+  if (isset($p->approved) && !($to === 'APPROVED' && $from !== 'APPROVED') && !$admin) throw $no;
+  check_scan($u, $p, $prev); clean_hod($u, $p, $prev);
+  if (property_exists($p, 'items') && !$admin && !$resubmit && !empty($old->items)) $p->items = keep_items($prev->items, $p->items);
+  else clean_body($p);
   if ($to === 'APPROVED' && $from !== 'APPROVED') {
     if (empty((isset($p->hod) ? $p->hod : ($old->hod ?? null))->scan->id)) throw new Denied('HOD approval is needed first.');
-    if ($u->limit > 0 && n($p->approved ?? 0) > $u->limit) throw new Denied('This is above your approval limit.');
+    if ($u->limit > 0) { // with no approved amount, the estimate is what gets approved
+      $amt = n($p->approved ?? 0) ?: n($old->est ?? 0);
+      if ($amt <= 0) throw new Denied('Enter the approved budget.');
+      if ($amt > $u->limit) throw new Denied('This is above your approval limit.');
+    }
   }
   $hist = $p->hist ?? null; unset($p->hist, $p->by, $p->at, $p->tid, $p->statusAt);
   $d = merge_into($old, $p);

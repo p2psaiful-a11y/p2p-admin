@@ -4,6 +4,6 @@ DirectoryIndex index.php
 RewriteEngine On
 RewriteRule ^(inc|storage|app)(/|$) - [F,L]
 </IfModule>
-<FilesMatch "\.(json|sql|md|txt|log|ini|html)$">
+<FilesMatch "\.(json|sql|md|txt|log|ini|html|zip|bak|gz)$">
   Require all denied
 </FilesMatch>

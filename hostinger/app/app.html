@@ -166,8 +166,8 @@ const cbdt=v=>{v=num(v);return v>=1e7?"৳ "+(v/1e7).toFixed(2)+" Cr":v>=1e5?"�
 const TZ="Asia/Dhaka";
 const dayOf=ms=>new Intl.DateTimeFormat("en-CA",{timeZone:TZ}).format(new Date(ms));
 const today=()=>dayOf(Date.now());
-const fd=d=>{if(!d)return"";const t=typeof d==="number"?new Date(d):new Date(d+"T12:00:00+06:00");return new Intl.DateTimeFormat("en-GB",{timeZone:TZ,day:"2-digit",month:"short",year:"numeric"}).format(t)};
-const fdt=ms=>ms?new Intl.DateTimeFormat("en-GB",{timeZone:TZ,day:"2-digit",month:"short",year:"numeric",hour:"numeric",minute:"2-digit"}).format(new Date(ms)):"";
+const fd=d=>{if(!d)return"";const t=typeof d==="number"?new Date(d):new Date(d+"T12:00:00+06:00");if(isNaN(t))return"";return new Intl.DateTimeFormat("en-GB",{timeZone:TZ,day:"2-digit",month:"short",year:"numeric"}).format(t)};
+const fdt=ms=>ms&&!isNaN(new Date(ms))?new Intl.DateTimeFormat("en-GB",{timeZone:TZ,day:"2-digit",month:"short",year:"numeric",hour:"numeric",minute:"2-digit"}).format(new Date(ms)):"";
 const days=ms=>Math.floor((Date.now()-ms)/864e5);
 const ago=ms=>{const m=Math.floor((Date.now()-ms)/6e4);return m<1?"just now":m<60?m+" min ago":m<1440?Math.floor(m/60)+" h ago":Math.floor(m/1440)+" d ago"};
 const ym=d=>String(d||"").slice(0,7);
@@ -202,7 +202,11 @@ async function log(act,ref){await put("log",uid(),{at:Date.now(),by:ME,act,ref:r
 const EB=(a,id,l="Edit")=>can.admin()?`<button class="btn s" data-act="${a}" data-v="${esc(id)}">${l}</button>`:"";
 const DB=(a,id)=>can.admin()?` <button class="btn s d" data-act="${a}" data-v="${esc(id)}">Delete</button>`:"";
 const ADMIN_ACTS=new Set(["editExp","delExp","editPetty","delPetty","editBill","delBill","editItem","delItem","delPur","editPur","delMove","editVeh","delVeh","editFuel","delFuel","editVend","delVend","editConc","delConc","addUser","editStaff","delStaff","delReq"]);
-async function addExpense(x){const id=uid();const ok=await put("expenses",id,{...(x.purId?{purId:x.purId}:{}),...(x.moveId?{moveId:x.moveId}:{}),...(x.fuelId?{fuelId:x.fuelId}:{}),date:x.date||today(),concernId:x.concernId||"",cat:x.cat||"",amount:num(x.amount),desc:x.desc||"",vendorId:x.vendorId||"",method:x.method||"Cash",reqId:x.reqId||"",src:x.src||"manual",by:ME,at:Date.now()});
+/* Keeps the petty cash entry of an expense in step after an edit. */
+async function syncPetty(e){const pc=S.petty.find(p=>p.expId===e.id),d={amount:num(e.amount),date:e.date,desc:e.desc||"Expense"};
+  if(e.method!=="Petty Cash"){if(pc)await del("petty",pc.id);return}
+  if(pc)await upd("petty",pc.id,d);else await put("petty",uid(),{...d,type:"OUT",expId:e.id,by:ME,at:Date.now()})}
+async function addExpense(x){const id=x.id||uid();const ok=await put("expenses",id,{...(x.purId?{purId:x.purId}:{}),...(x.moveId?{moveId:x.moveId}:{}),...(x.fuelId?{fuelId:x.fuelId}:{}),date:x.date||today(),concernId:x.concernId||"",cat:x.cat||"",amount:num(x.amount),desc:x.desc||"",vendorId:x.vendorId||"",method:x.method||"Cash",reqId:x.reqId||"",src:x.src||"manual",by:ME,at:Date.now()});
   if(ok&&x.method==="Petty Cash")await put("petty",uid(),{date:x.date||today(),type:"OUT",amount:num(x.amount),desc:x.desc||"Expense",expId:id,by:ME,at:Date.now()});
   return ok?id:null}
 const nextTid=()=>db.nextTid();
@@ -235,6 +239,7 @@ function doRender(){
   if(!db){root.innerHTML=`<div class="gate"><div class="logo" role="img" aria-label="P2P">&nbsp;</div><h1>Please sign in</h1><p class="mut"><a href="login.php">Go to the sign-in page</a></p></div>`;return}
   if(!role()){joinView(root);return}
   const a=document.activeElement;const fid=a&&a.id&&root.contains(a)?a.id:null;const sel=fid&&a.selectionStart!=null?[a.selectionStart,a.selectionEnd]:null;
+  if(route()==="setup"&&$("#setf")?.dataset.dirty)return; // unsaved settings
   root.innerHTML=shell();
   const r=route();$("#main").innerHTML=(V[r]||V.dashboard)();
   if(fid){const e=document.getElementById(fid);if(e){e.focus();if(sel)try{e.setSelectionRange(...sel)}catch{}}}
@@ -454,9 +459,10 @@ function trDialog(r,to){if(to==="APPROVED"&&!r.hod?.scan)return toast("HOD appro
   if(to==="COMPLETED")fields.push(...its.map((it,i)=>({k:"a"+i,l:(it.fromStock?"Extra cost · ":it.actual?"Extra cost · ":"Actual cost · ")+it.name+" (৳)",t:"number",v:it.actual||it.fromStock?"":it.est||"",h:it.fromStock?"Issued from stock, no cost needed":it.actual?"Already purchased for "+bdt(it.actual):i===0?"An expense is created for each item with a cost":""})),{k:"method",l:"Paid by",t:"select",o:PAY,v:"Cash",r:1},{k:"vendor",l:"Vendor",t:"select",o:vendOpts(),v:r.vendorId||""},{k:"date",l:"Payment date",t:"date",v:today(),r:1});
   fields.push({k:"note",l:["REJECTED","MORE_INFO","ON_HOLD"].includes(to)?"Reason *":"Note",t:"textarea",r:["REJECTED","MORE_INFO"].includes(to)?1:0});
   form(ACTLBL[to]+" · "+r.tid,fields,async v=>{
-    if(to==="APPROVED"&&lim&&num(v.amt)>lim){toast("This is above your approval limit of "+bdt(lim));return false}
+    if(to==="APPROVED"&&lim&&(num(v.amt)||num(r.est))>lim){toast("This is above your approval limit of "+bdt(lim));return false}
     const patch={};if(to==="APPROVED"){patch.approved=num(v.amt);if(v.assign)patch.assignedTo=v.assign}
-    if(to==="COMPLETED"){if(v.vendor)patch.vendorId=v.vendor;const nits=its.map(x=>({...x}));let tot=0;for(let i=0;i<nits.length;i++){const amt=num(v["a"+i]);if(amt>0){tot+=amt;nits[i].actual=num(nits[i].actual)+amt;await addExpense({date:v.date,concernId:r.concernId,cat:nits[i].cat,amount:amt,desc:r.tid+" · "+nits[i].name,vendorId:v.vendor,method:v.method,reqId:r.id,src:"request"})}}if(v.method==="Petty Cash"&&tot>0&&pettyBal()<0)toast("Note: petty cash balance is now negative");patch.items=nits;patch.actual=num(r.actual)+tot;v.amt=tot}
+    if(to==="COMPLETED"){if(v.vendor)patch.vendorId=v.vendor;const nits=its.map(x=>({...x})),costs=[];let tot=0;for(let i=0;i<nits.length;i++){const amt=num(v["a"+i]);if(amt>0){tot+=amt;nits[i].actual=num(nits[i].actual)+amt;costs.push({date:v.date,concernId:r.concernId,cat:nits[i].cat,amount:amt,desc:r.tid+" · "+nits[i].name,vendorId:v.vendor,method:v.method,reqId:r.id,src:"request"})}}patch.items=nits;patch.actual=num(r.actual)+tot;
+      if(!await transition(r,to,{note:v.note,amt:tot,patch}))return false;for(const c of costs)await addExpense(c);if(v.method==="Petty Cash"&&tot>0&&pettyBal()<0)toast("Note: petty cash balance is now negative");return true}
     return transition(r,to,{note:v.note,amt:num(v.amt)||0,patch});
   },ACTLBL[to]);
 }
@@ -510,7 +516,7 @@ V.inventory=()=>{
 };
 const invCats=()=>CATS.filter(c=>c.inv).map(c=>[c.s,c.n]);
 function itemDlg(i={}){form(i.id?"Edit item":"Add item with opening stock",[{k:"name",l:"Item name",v:i.name,r:1},{k:"cat",l:"Category",t:"select",o:invCats(),v:i.cat||"office-supplies",r:1},{k:"unit",l:"Unit",v:i.unit||"pcs",r:1},{k:"reorder",l:"Alert when stock falls to",t:"number",v:i.reorder??5},{k:"price",l:"Unit price (৳)",t:"number",v:i.price},...(i.id?[{k:"qty",l:"In stock now",t:"number",v:i.qty,h:"Change only to correct a stock count. The difference is logged as an adjustment."}]:[{k:"qty",l:"Opening stock (already in store)",t:"number",v:0,h:"Recorded as the opening balance. No expense is created."},{k:"date",l:"Opening date",t:"date",v:today()}])],async v=>{
-  if(i.id){const nq=v.qty===""?num(i.qty):num(v.qty);if(await upd("items",i.id,{name:v.name,cat:v.cat,unit:v.unit,reorder:num(v.reorder),price:num(v.price),qty:nq})){if(nq!==num(i.qty))await put("moves",uid(),{itemId:i.id,type:"ADJ",qty:nq-num(i.qty),date:today(),note:"Stock count adjusted by admin",by:ME,at:Date.now()});await log("Edited stock item",v.name);toast("Item updated")}return}
+  if(i.id){const cnt=v.qty!==""&&num(v.qty)!==num(i.qty),nq=num(v.qty),was=num(item(i.id)?.qty);if(await upd("items",i.id,{name:v.name,cat:v.cat,unit:v.unit,reorder:num(v.reorder),price:num(v.price),...(cnt?{qty:nq}:{})})){if(cnt&&nq!==was)await put("moves",uid(),{itemId:i.id,type:"ADJ",qty:nq-was,date:today(),note:"Stock count adjusted by admin",by:ME,at:Date.now()});await log("Edited stock item",v.name);toast("Item updated")}return}
   const id=uid();if(await put("items",id,{name:v.name,cat:v.cat,unit:v.unit,reorder:num(v.reorder),price:num(v.price),qty:num(v.qty),opening:num(v.qty),at:Date.now()})){if(num(v.qty)>0)await put("moves",uid(),{itemId:id,type:"OPEN",qty:num(v.qty),date:v.date||today(),note:"Opening balance",value:num(v.qty)*num(v.price),by:ME,at:Date.now()});await log("Added stock item",v.name+(num(v.qty)?" (opening "+num(v.qty)+")":""));toast("Item added")}})}
 /* issue from stock: optionally for a request */
 function stockDlg(type,reqId){if(!S.items.length)return toast("Add a stock item first");
@@ -550,6 +556,7 @@ function drawPur(){const p=PUR;const d=$("#dlg");OPENID=null;const tot=sum(p.lin
   <label class="mt">Note<input data-pf="note" id="pf-n" value="${esc(p.note)}"></label></div>
   <div class="mf"><b style="margin-right:auto;align-self:center" id="pf-tot">Total: ${bdt(tot)}</b><button class="btn" data-act="close">Cancel</button><button class="btn p" data-act="psave">Save purchase</button></div>`;
   if(!d.open)d.showModal()}
+const stockPetty=p=>put("petty",uid(),{date:p.date,type:"OUT",amount:num(p.total),desc:"Stock purchase"+(p.invoice?" · inv "+p.invoice:""),purId:p.id,by:ME,at:Date.now()});
 async function savePur(){const p=PUR;if(!p.concernId&&!p.toStock)return toast("Choose the concern, or tick Add to stock");if(!p.date)return toast("Choose the date");
   for(const l of p.lines){if(!l.itemId&&(!l.name.trim()||!l.cat))return toast("Enter each item's name and category");if(!(num(l.qty)>0))return toast("Enter a quantity for each item");if(!(num(l.price)>=0)||l.price==="")return toast("Enter a unit price for each item")}
   const btn=document.querySelector('[data-act=psave]');if(btn)btn.disabled=true;
@@ -563,6 +570,7 @@ async function savePur(){const p=PUR;if(!p.concernId&&!p.toStock)return toast("C
       else{const iid=uid();await put("items",iid,{name:l.name,cat:l.cat,unit:l.unit||"pcs",price:l.price,qty:l.qty,reorder:0,opening:0,at:Date.now()});it={id:iid}}
       await put("moves",uid(),{itemId:it.id,type:"IN",qty:l.qty,date:p.date,note:"Purchase"+(p.invoice?" · inv "+p.invoice:""),vendorId:p.vendorId,cost:l.total,price:l.price,purId:pid,by:ME,at:Date.now()})}
     else if(l.total>0)await addExpense({date:p.date,concernId:p.concernId,cat:l.cat,amount:l.total,desc:"Purchase: "+l.name+" × "+l.qty+(l.unit?" "+l.unit:""),vendorId:p.vendorId,method:p.method,reqId:p.reqId,src:"purchase",purId:pid})}
+  if(p.toStock&&p.method==="Petty Cash"&&total>0)await stockPetty({...p,id:pid,total});
   if(p.reqId&&!p.toStock){const r=S.requests.find(x=>x.id===p.reqId);if(r){const nits=itemsOf(r).map(x=>({...x}));lines.forEach(l=>{if(l.ri!=null&&nits[l.ri])nits[l.ri].actual=num(nits[l.ri].actual)+l.total});
     await upd("requests",r.id,{items:nits,actual:num(r.actual)+total,vendorId:p.vendorId||r.vendorId||"",updAt:Date.now(),hist:[...(r.hist||[]),{s:r.status,ev:1,by:ME,at:Date.now(),note:"Purchase recorded: "+lines.map(l=>l.name+" × "+l.qty).join(", "),amt:total}]})}}
   await log("Added purchase",bdt(total)+" for "+cname(p.concernId));PUR=null;closeDlg();toast(p.toStock?"Purchase saved: "+bdt(total)+" added to stock":"Purchase saved: "+bdt(total)+" charged to "+cname(p.concernId))}
@@ -677,7 +685,7 @@ async function padPdf(r){
 }
 function loadJs(src){return new Promise((ok,no)=>{if(document.querySelector(`script[src="${src}"]`))return ok();const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=no;document.head.appendChild(s)})}
 async function saveFile(name,data){if(!DL)return toast("Downloads aren't available in this view");try{await DL.save({filename:name,data});toast("File ready")}catch(e){if(e?.code!=="declined")toast("Couldn't save the file")}}
-const csv=(h,rows)=>"﻿"+[h,...rows].map(r=>r.map(v=>{v=String(v??"");return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(",")).join("\r\n");
+const csv=(h,rows)=>"﻿"+[h,...rows].map(r=>r.map(v=>{v=typeof v==="string"&&/^[=+\-@\t\r]/.test(v)?"'"+v:String(v??"");return /[",\r\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(",")).join("\r\n");
 async function exportRep(kind){const [h,rows,money]=reportData();const name="P2P-"+F.rep.k+"-"+today();
   if(kind==="csv")return saveFile(name+".csv",csv(h,rows));
   try{if(kind==="xlsx"){await loadJs("vendor/xlsx.full.min.js");const ws=XLSX.utils.aoa_to_sheet([h,...rows]);ws["!cols"]=h.map(()=>({wch:18}));const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Report");const buf=XLSX.write(wb,{bookType:"xlsx",type:"array"});return saveFile(name+".xlsx",new Blob([buf]))}
@@ -714,10 +722,10 @@ document.addEventListener("click",async e=>{
   if(a){const k=a.dataset.act,v=a.dataset.v;
     if(ADMIN_ACTS.has(k)&&!can.admin())return toast("Only an Admin can do this");
     switch(k){
-    case"editExp":{const ex=S.expenses.find(x=>x.id===v);if(!ex)return;form("Edit expense",expFields(ex).filter(f=>f.k!=="method"||ex.method!=="Petty Cash"),async x=>{if(!(x.amount>0))return toast("Enter an amount"),false;const patch={date:x.date,amount:num(x.amount),concernId:x.concernId,cat:x.cat,vendorId:x.vendorId,desc:x.desc,...(x.method?{method:x.method}:{})};
+    case"editExp":{const ex=S.expenses.find(x=>x.id===v);if(!ex)return;form("Edit expense",expFields(ex).filter(f=>f.k!=="method"||ex.method!=="Stock"),async x=>{if(!(x.amount>0))return toast("Enter an amount"),false;const patch={date:x.date,amount:num(x.amount),concernId:x.concernId,cat:x.cat,vendorId:x.vendorId,desc:x.desc,...(x.method?{method:x.method}:{})};
       if(!await upd("expenses",ex.id,patch))return false;const d=num(x.amount)-num(ex.amount);
       if(d&&ex.reqId){const r=S.requests.find(q=>q.id===ex.reqId);if(r)await upd("requests",r.id,{actual:Math.max(0,num(r.actual)+d)})}
-      const pc=S.petty.find(p=>p.expId===ex.id);if(pc)await upd("petty",pc.id,{amount:num(x.amount),date:x.date,desc:x.desc});
+      await syncPetty({...ex,...patch});
       if(ex.fuelId&&S.fuel.some(f=>f.id===ex.fuelId))await upd("fuel",ex.fuelId,{amount:num(x.amount),date:x.date});
       await log("Edited expense",x.desc+" · "+bdt(x.amount));toast("Expense updated")});return}
     case"editPetty":{const pc=S.petty.find(x=>x.id===v);if(!pc)return;form("Edit petty cash entry",[{k:"amount",l:"Amount (৳)",t:"number",v:pc.amount,r:1},{k:"date",l:"Date",t:"date",v:pc.date,r:1},{k:"desc",l:"Description",v:pc.desc,w:1,r:1}],async x=>{if(!(x.amount>0))return false;if(!await upd("petty",pc.id,{amount:num(x.amount),date:x.date,desc:x.desc}))return false;
@@ -725,7 +733,7 @@ document.addEventListener("click",async e=>{
       await log("Edited petty cash entry",bdt(x.amount));toast("Entry updated")});return}
     case"delPetty":{const pc=S.petty.find(x=>x.id===v);if(!pc)return;confirmDlg("Delete this petty cash entry?"+(pc.expId?" Its linked expense is deleted too.":""),async()=>{if(await del("petty",pc.id)){if(pc.expId){const ex=S.expenses.find(e=>e.id===pc.expId);if(ex){await del("expenses",ex.id);if(ex.reqId){const r=S.requests.find(q=>q.id===ex.reqId);if(r)await upd("requests",r.id,{actual:Math.max(0,num(r.actual)-num(ex.amount))})}}}await log("Deleted petty cash entry",bdt(pc.amount));toast("Entry deleted")}});return}
     case"editBill":{const b=S.bills.find(x=>x.id===v);if(!b)return;form("Edit utility bill",[{k:"type",l:"Utility",t:"select",o:["Electricity","Gas","Water","Internet","Telephone","Other"],r:1,v:b.type},{k:"concernId",l:"Concern",t:"select",o:concOpts(),r:1,v:b.concernId},{k:"account",l:"Account / meter no.",v:b.account},{k:"month",l:"Bill month",v:b.month},{k:"amount",l:"Amount (৳)",t:"number",r:1,v:b.amount},{k:"due",l:"Due date",t:"date",r:1,v:b.due}],async x=>{if(!await upd("bills",b.id,{...x,amount:num(x.amount)}))return false;
-      if(b.paid&&b.expId&&S.expenses.some(e=>e.id===b.expId))await upd("expenses",b.expId,{amount:num(x.amount),concernId:x.concernId,desc:x.type+" bill "+(x.month||"")+(x.account?" · "+x.account:"")});await log("Edited utility bill",x.type+" "+x.month);toast("Bill updated")});return}
+      const be=b.paid&&b.expId&&S.expenses.find(e=>e.id===b.expId);if(be){const p={amount:num(x.amount),concernId:x.concernId,desc:x.type+" bill "+(x.month||"")+(x.account?" · "+x.account:"")};if(await upd("expenses",be.id,p))await syncPetty({...be,...p})}await log("Edited utility bill",x.type+" "+x.month);toast("Bill updated")});return}
     case"delItem":{const it=item(v);if(!it)return;confirmDlg("Delete stock item \""+it.name+"\"? Its stock movement history stays (shown as Deleted item). Costs already charged to concerns are not changed.",async()=>{if(await del("items",it.id)){await log("Deleted stock item",it.name);toast("Item deleted")}});return}
     case"delMove":{const m=S.moves.find(x=>x.id===v);if(!m)return;const it=item(m.itemId);const ex=S.expenses.filter(e=>e.moveId===m.id);
       confirmDlg("Delete this stock movement? "+(m.type==="OUT"?"The quantity goes back into stock"+(ex.length?" and the cost charged to "+cname(m.concernId)+" is removed.":"."):"The quantity is taken out of stock."),async()=>{if(!await del("moves",m.id))return;
@@ -734,16 +742,18 @@ document.addEventListener("click",async e=>{
         if(m.reqId){const r=S.requests.find(q=>q.id===m.reqId);if(r){const nits=itemsOf(r).map(x=>({...x}));nits.forEach(x=>{if(x.fromStock&&x.fromStock.itemId===m.itemId&&num(x.fromStock.qty)===num(m.qty)){x.actual=Math.max(0,num(x.actual)-num(x.fromStock.value));delete x.fromStock}});await upd("requests",r.id,{items:nits,actual:Math.max(0,num(r.actual)-num(m.value))})}}
         await log("Deleted stock movement",(it?.name||"")+" × "+m.qty);toast("Movement deleted")});return}
     case"editPur":{const pu=S.purchases.find(x=>x.id===v);if(!pu)return;form("Edit purchase details",[{k:"date",l:"Purchase date",t:"date",v:pu.date,r:1},{k:"vendorId",l:"Vendor",t:"select",o:vendOpts(),v:pu.vendorId},{k:"invoice",l:"Invoice / memo no.",v:pu.invoice},{k:"method",l:"Paid by",t:"select",o:PAY,v:pu.method,r:1},{k:"note",l:"Note",v:pu.note,w:1}],async x=>{if(!await upd("purchases",pu.id,x))return false;
-      for(const e of S.expenses.filter(e=>e.purId===pu.id))await upd("expenses",e.id,{date:x.date,vendorId:x.vendorId,method:x.method});await log("Edited purchase",fd(x.date)+" · "+bdt(pu.total));toast("Purchase updated · to change items or prices, delete it and add it again")});return}
+      for(const e of S.expenses.filter(e=>e.purId===pu.id)){const p={date:x.date,vendorId:x.vendorId,method:x.method};if(await upd("expenses",e.id,p))await syncPetty({...e,...p})}
+      if(pu.toStock){const pc=S.petty.find(p=>p.purId===pu.id);if(x.method!=="Petty Cash"){if(pc)await del("petty",pc.id)}else if(pc)await upd("petty",pc.id,{date:x.date});else await stockPetty({...pu,...x})}await log("Edited purchase",fd(x.date)+" · "+bdt(pu.total));toast("Purchase updated · to change items or prices, delete it and add it again")});return}
     case"delPur":{const pu=S.purchases.find(x=>x.id===v);if(!pu)return;const ex=S.expenses.filter(e=>e.purId===pu.id),mv=S.moves.filter(m=>m.purId===pu.id);
       confirmDlg("Delete this purchase ("+bdt(pu.total)+")? "+(pu.toStock?"The items are taken back out of stock.":"Its cost is removed from "+cname(pu.concernId)+"."),async()=>{if(!await del("purchases",pu.id))return;
         for(const m of mv){const it=item(m.itemId);if(it)await upd("items",it.id,{qty:num(it.qty)-num(m.qty)});await del("moves",m.id)}
         for(const e of ex){const pc=S.petty.find(p=>p.expId===e.id);await del("expenses",e.id);if(pc)await del("petty",pc.id)}
+        for(const pc of S.petty.filter(p=>p.purId===pu.id))await del("petty",pc.id);
         if(pu.reqId&&!pu.toStock){const r=S.requests.find(q=>q.id===pu.reqId);if(r){const nits=itemsOf(r).map(x=>({...x}));(pu.lines||[]).forEach(l=>{const t=nits.find(x=>!x.fromStock&&num(x.actual)>=l.total&&x.name.toLowerCase()===String(l.name).toLowerCase());if(t)t.actual=num(t.actual)-l.total});await upd("requests",r.id,{items:nits,actual:Math.max(0,num(r.actual)-num(pu.total))})}}
         await log("Deleted purchase",bdt(pu.total));toast("Purchase deleted")});return}
     case"delVeh":{const vh=veh(v);if(!vh)return;confirmDlg("Delete vehicle "+vh.reg+"? Its fuel records and their costs stay.",async()=>{if(await del("vehicles",vh.id)){await log("Deleted vehicle",vh.reg);toast("Vehicle deleted")}});return}
     case"editFuel":{const f=S.fuel.find(x=>x.id===v);if(!f)return;form("Edit fuel record",[{k:"vehicleId",l:"Vehicle",t:"select",o:vehOpts(),v:f.vehicleId,r:1},{k:"date",l:"Date",t:"date",v:f.date,r:1},{k:"fuelType",l:"Fuel",t:"select",o:["Octane","Petrol","Diesel","CNG","LPG"],v:f.fuelType,r:1},{k:"litres",l:"Litres",t:"number",v:f.litres,r:1},{k:"amount",l:"Amount (৳)",t:"number",v:f.amount,r:1},{k:"odo",l:"Odometer (km)",t:"number",v:f.odo}],async x=>{if(!await upd("fuel",f.id,{vehicleId:x.vehicleId,date:x.date,fuelType:x.fuelType,litres:num(x.litres),amount:num(x.amount),odo:num(x.odo)}))return false;const vh=veh(x.vehicleId);
-      for(const e of S.expenses.filter(e=>e.fuelId===f.id))await upd("expenses",e.id,{date:x.date,amount:num(x.amount),concernId:vh?.concernId||e.concernId,desc:"Fuel: "+(vh?.reg||"")+" · "+x.litres+" L "+x.fuelType});await log("Edited fuel record",vh?.reg);toast("Fuel record updated")});return}
+      for(const e of S.expenses.filter(e=>e.fuelId===f.id)){const p={date:x.date,amount:num(x.amount),concernId:vh?.concernId||e.concernId,desc:"Fuel: "+(vh?.reg||"")+" · "+x.litres+" L "+x.fuelType};if(await upd("expenses",e.id,p))await syncPetty({...e,...p})}await log("Edited fuel record",vh?.reg);toast("Fuel record updated")});return}
     case"delFuel":{const f=S.fuel.find(x=>x.id===v);if(!f)return;confirmDlg("Delete this fuel record ("+bdt(f.amount)+")? Its cost is removed too.",async()=>{if(!await del("fuel",f.id))return;for(const e of S.expenses.filter(e=>e.fuelId===f.id)){const pc=S.petty.find(p=>p.expId===e.id);await del("expenses",e.id);if(pc)await del("petty",pc.id)}await log("Deleted fuel record",veh(f.vehicleId)?.reg);toast("Fuel record deleted")});return}
     case"delVend":{const vd=vend(v);if(!vd)return;confirmDlg("Delete vendor "+vd.name+"? Past expenses keep their amounts but won't show the vendor name. You can also just mark the vendor Inactive.",async()=>{if(await del("vendors",vd.id)){await log("Deleted vendor",vd.name);toast("Vendor deleted")}});return}
     case"delConc":{const c=conc(v);if(!c)return;const used=S.requests.some(q=>q.concernId===c.id)||S.expenses.some(e=>e.concernId===c.id)||S.staff.some(s=>s.concernId===c.id);
@@ -768,7 +778,7 @@ document.addEventListener("click",async e=>{
     case"pettyIn":form("Add cash to petty cash",[{k:"amount",l:"Amount (৳)",t:"number",r:1},{k:"date",l:"Date",t:"date",v:today(),r:1},{k:"desc",l:"Source / note",v:"Top-up from accounts",w:1,r:1}],async x=>{if(!(x.amount>0))return false;if(await put("petty",uid(),{type:"IN",amount:num(x.amount),date:x.date,desc:x.desc,by:ME,at:Date.now()})){await log("Petty cash top-up",bdt(x.amount));toast("Cash added")}});return;
     case"pettyOut":if(!S.concerns.length)return toast("Add a concern first");form("Record petty cash spending",expFields({method:"Petty Cash"}).filter(f=>f.k!=="method"),async x=>{if(!(x.amount>0))return false;if(await addExpense({...x,method:"Petty Cash",src:"manual"})){await log("Petty cash spending",bdt(x.amount));toast("Saved")}});return;
     case"addBill":form("Add utility bill",[{k:"type",l:"Utility",t:"select",o:["Electricity","Gas","Water","Internet","Telephone","Other"],r:1,v:"Electricity"},{k:"concernId",l:"Concern",t:"select",o:concOpts(),r:1},{k:"account",l:"Account / meter no."},{k:"month",l:"Bill month",ph:"e.g. Dec 2026"},{k:"amount",l:"Amount (৳)",t:"number",r:1},{k:"due",l:"Due date",t:"date",r:1}],async x=>{if(await put("bills",uid(),{...x,amount:num(x.amount),paid:false,at:Date.now()})){await log("Added utility bill",x.type+" "+x.month);toast("Bill added")}});return;
-    case"payBill":{const b=S.bills.find(x=>x.id===v);form("Pay "+b.type+" bill",[{k:"amount",l:"Amount paid (৳)",t:"number",v:b.amount,r:1},{k:"date",l:"Paid on",t:"date",v:today(),r:1},{k:"method",l:"Paid by",t:"select",o:PAY,v:"Bank Transfer",r:1}],async x=>{const ex=await addExpense({date:x.date,concernId:b.concernId,cat:"utilities",amount:x.amount,desc:b.type+" bill "+(b.month||"")+(b.account?" · "+b.account:""),method:x.method,src:"bill"});if(ex&&await upd("bills",b.id,{paid:true,paidOn:x.date,expId:ex,amount:num(x.amount)})){await log("Paid utility bill",b.type+" "+(b.month||""));toast("Bill paid")}},"Mark paid");return}
+    case"payBill":{const b=S.bills.find(x=>x.id===v);form("Pay "+b.type+" bill",[{k:"amount",l:"Amount paid (৳)",t:"number",v:b.amount,r:1},{k:"date",l:"Paid on",t:"date",v:today(),r:1},{k:"method",l:"Paid by",t:"select",o:PAY,v:"Bank Transfer",r:1}],async x=>{const ex=uid();if(!await upd("bills",b.id,{paid:true,paidOn:x.date,expId:ex,amount:num(x.amount)}))return false;if(await addExpense({id:ex,date:x.date,concernId:b.concernId,cat:"utilities",amount:x.amount,desc:b.type+" bill "+(b.month||"")+(b.account?" · "+b.account:""),method:x.method,src:"bill"})){await log("Paid utility bill",b.type+" "+(b.month||""));toast("Bill paid")}},"Mark paid");return}
     case"delBill":confirmDlg("Delete this bill? A payment already recorded stays in expenses.",async()=>{if(await del("bills",v))toast("Bill deleted")});return;
     case"addItem":itemDlg();return;case"editItem":itemDlg(item(v));return;
     case"stockIn":case"addPur":purDlg({toStock:true});return;case"stockOut":stockDlg("OUT");return;
@@ -804,7 +814,7 @@ document.addEventListener("click",async e=>{
   if(o&&o.dataset.open){e.preventDefault();openReq(o.dataset.open)}
 });
 document.addEventListener("keydown",e=>{if(e.key==="Enter"&&e.target.matches("tr[data-open],tr[data-act]"))e.target.click()});
-document.addEventListener("input",e=>{const t=e.target,ds=t.dataset||{};
+document.addEventListener("input",e=>{const t=e.target,ds=t.dataset||{};const sf=t.closest?.("#setf");if(sf){sf.dataset.dirty="1";return}
   if(ds.pf&&PUR){PUR[ds.pf]=t.type==="checkbox"?t.checked:t.value;if(ds.pf==="concernId"||ds.pf==="toStock"){drawPur()}return}
   if(ds.pl&&PUR){const l=PUR.lines[+ds.pl];l[ds.k]=t.value;if(ds.k==="itemId"){const it=item(t.value);if(it){l.price=l.price||it.price||"";l.unit=it.unit}drawPur();return}const el=$("#pl-"+ds.pl+"-tot");if(el)el.innerHTML="Line total: <b>"+bdt(num(l.qty)*num(l.price))+"</b>";const tt=$("#pf-tot");if(tt)tt.textContent="Total: "+bdt(sum(PUR.lines,x=>num(x.qty)*num(x.price)));return}
   if(ds.d&&DRAFT){DRAFT[ds.d]=t.value;return}
@@ -813,7 +823,7 @@ document.addEventListener("input",e=>{const t=e.target,ds=t.dataset||{};
   if(ds.id&&ITEM){ITEM.details[ds.id]=t.value;return}
   const k=ds.f;if(!k)return;const [g,p]=k.split(".");F[g][p]=e.target.type==="checkbox"?e.target.checked:e.target.value;if(g==="rq")F.rq.pg=1;clearTimeout(document.t);document.t=setTimeout(render,e.target.type==="search"?180:0)});
 document.addEventListener("submit",e=>{if(e.target.id==="setf"){e.preventDefault();saveSettings()}});
-async function saveSettings(){const off=CATS.filter(c=>!$("#s-c-"+c.s).checked).map(c=>c.s);if(await put("cfg","app",{company:$("#s-co").value.trim()||"P2P Company",pendingDays:Math.max(1,num($("#s-pd").value)||3),billDays:num($("#s-bd").value),pettyLow:num($("#s-pl").value),off})){await log("Changed settings","");toast("Settings saved")}}
+async function saveSettings(){const off=CATS.filter(c=>!$("#s-c-"+c.s).checked).map(c=>c.s);if(await put("cfg","app",{company:$("#s-co").value.trim()||"P2P Company",pendingDays:Math.max(1,num($("#s-pd").value)||3),billDays:num($("#s-bd").value),pettyLow:num($("#s-pl").value),off})){delete $("#setf")?.dataset.dirty;render();await log("Changed settings","");toast("Settings saved")}}
 addEventListener("hashchange",()=>{$("#side")?.classList.remove("open");closeDlg();if(route()!=="new"){ITEM=null;if(DRAFT?.id)DRAFT=null}render();scrollTo(0,0)});
 
 /* ---------- start ---------- */
