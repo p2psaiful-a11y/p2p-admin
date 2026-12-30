@@ -55,10 +55,28 @@ try {
       $r = tx(function (int $rev) use ($id) {
         if (q('SELECT owner FROM p2p_users WHERE id=?', [$id])->fetch()?->owner) throw new Denied('The main admin cannot be removed.');
         q('UPDATE p2p_users SET login=NULL, pass=NULL, sver=sver+1 WHERE id=?', [$id]);
-        doc_del('staff', $id, $rev); doc_del('avatars', $id, $rev);
+        code_clear($id); doc_del('staff', $id, $rev); doc_del('avatars', $id, $rev);
         return ['c' => 'staff', 'id' => $id, 'rev' => $rev, 'd' => null];
       });
       drop_photo($photo); out($r);
+    }
+    case 'user_verify': {
+      $id = (string) ($in->id ?? '');
+      if ($u->role !== 'admin' || $id === $u->id) throw new Denied('Only an Admin can do this for another user.');
+      out(tx(function (int $rev) use ($id) {
+        $s = doc_get('staff', $id);
+        if (!$s) throw new Denied('This user no longer exists.');
+        $s->mailOk = true; code_clear($id); doc_put('staff', $id, $s, $rev);
+        return ['c' => 'staff', 'id' => $id, 'rev' => $rev, 'd' => $s];
+      }));
+    }
+    case 'mailbox': out(mailbox_set($u, $in));
+    case 'verify_set': {
+      if (!$u->owner) throw new Denied('Only the main admin can change this.');
+      $on = ($in->on ?? false) === true;
+      if ($on && !mailbox()) throw new Denied('Set up the sending mailbox first.');
+      q("REPLACE INTO p2p_meta (k,v) VALUES ('verify',?)", [$on ? '1' : '0']);
+      out(mail_info());
     }
     case 'account': out(account($u, $in));
     case 'logout': $_SESSION = []; session_destroy(); out(['ok' => 1]);
@@ -128,6 +146,23 @@ function clean_login(string $s): string {
   return $s;
 }
 function login_free(string $login, string $id): void { if (q('SELECT 1 FROM p2p_users WHERE login=? AND id<>?', [$login, $id])->fetch()) throw new Denied('Another user already has this email or username.'); }
+/* Saves the sending mailbox, but only after a test email went through with it. */
+function mailbox_set(stdClass $u, stdClass $in): array {
+  if (!$u->owner) throw new Denied('Only the main admin can change this.');
+  $old = mailbox(); $host = mb_strtolower(trim((string) ($in->host ?? ''))); $port = (int) ($in->port ?? 0);
+  $user = clean_email((string) ($in->user ?? '')); $to = clean_email((string) ($in->test ?? '')); $pass = (string) ($in->password ?? '');
+  if (!preg_match('/^[a-z0-9-]+(\.[a-z0-9-]+)+$/', $host)) throw new Denied('Check the mail server name.');
+  if (!in_array($port, [465, 587], true)) throw new Denied('The port must be 465 or 587.');
+  if ($user === '' || $to === '') throw new Denied('Enter the mailbox address and where to send the test.');
+  if ($pass === '') { // the saved password is only ever used with the server and mailbox it was entered for
+    if (!$old || $old['host'] !== $host || $old['user'] !== $user) throw new Denied('Enter the mailbox password.');
+    $pass = $old['pass'];
+  }
+  $m = ['host' => $host, 'port' => $port, 'user' => $user, 'pass' => $pass, 'name' => mb_substr(trim((string) ($in->name ?? '')), 0, 60) ?: 'P2P Admin'];
+  send_mail($to, 'P2P Admin test email', "This is a test from P2P Admin. Sending works.\n\nIf this email was in the spam folder, codes for your users will land there too.", $m);
+  mailbox_save($m);
+  return mail_info();
+}
 function user_save(stdClass $u, stdClass $in): array {
   if ($u->role !== 'admin') throw new Denied('Only an Admin can manage users.');
   $name = trim((string) ($in->name ?? '')); $login = clean_login((string) ($in->login ?? '')); $pw = (string) ($in->password ?? '');
@@ -136,7 +171,10 @@ function user_save(stdClass $u, stdClass $in): array {
   if (!in_array($role, ['admin','manager','executive'], true)) throw new Denied('Choose a role.');
   if ($role === 'executive' && (!valid_id($cid) || !doc_get('concerns', $cid))) throw new Denied("Choose the executive's concern.");
   if ($pw !== '') check_password_rule($pw);
-  return tx(function (int $rev) use ($u, $in, $name, $login, $pw, $role, $cid) {
+  $email = clean_email((string) ($in->email ?? ''));
+  if ($email === '' && str_contains($login, '@') && filter_var($login, FILTER_VALIDATE_EMAIL)) $email = clean_email($login);
+  if ($email === '' && verify_on()) throw new Denied("Enter the user's email. The sign-in code is sent there.");
+  return tx(function (int $rev) use ($u, $in, $name, $login, $pw, $role, $cid, $email) {
     $id = (string) ($in->id ?? ''); $row = $id !== '' ? q('SELECT owner,pass FROM p2p_users WHERE id=?', [$id])->fetch() : null;
     if ($id !== '' && !$row) throw new Denied('This user no longer exists.');
     if ($row && $row->owner) throw new Denied('The main admin changes their own details from My account.');
@@ -149,8 +187,13 @@ function user_save(stdClass $u, stdClass $in): array {
       q('UPDATE p2p_users SET name=?, login=? WHERE id=?', [mb_substr($name, 0, 120), $login, $id]);
       if ($hash) q('UPDATE p2p_users SET pass=?, sver=sver+1 WHERE id=?', [$hash, $id]);
     }
-    $s = doc_get('staff', $id); $ex = $role === 'executive';
-    $d = (object) ['name' => mb_substr($name, 0, 120), 'login' => $login, 'role' => $role, 'concernId' => $ex ? $cid : '', 'dept' => mb_substr((string) ($in->dept ?? ''), 0, 120) ?: ($ex ? '' : 'Admin'),
+    $s = doc_get('staff', $id); $same = $s && ($s->email ?? '') === $email;
+    if ($row && !$same) { // a new address has to be verified again, and a code sent to the old one stops working
+      code_clear($id);
+      if (verify_on()) q('UPDATE p2p_users SET sver=sver+1 WHERE id=?', [$id]);
+    }
+    $ex = $role === 'executive';
+    $d = (object) ['name' => mb_substr($name, 0, 120), 'login' => $login, 'email' => $email, 'mailOk' => $same && !empty($s->mailOk), 'role' => $role, 'concernId' => $ex ? $cid : '', 'dept' => mb_substr((string) ($in->dept ?? ''), 0, 120) ?: ($ex ? '' : 'Admin'),
       'title' => mb_substr((string) ($in->title ?? ''), 0, 120), 'approvalLimit' => $role === 'manager' ? max(0, n($in->approvalLimit ?? 0)) : 0, 'active' => ($in->active ?? true) !== false, 'at' => $s->at ?? now_ms()];
     doc_put('staff', $id, $d, $rev);
     return ['c' => 'staff', 'id' => $id, 'rev' => $rev, 'd' => $d];

@@ -45,3 +45,6 @@ next-env.d.ts
 # app data (back these up, never commit)
 /storage
 /backups
+
+# sending mailbox password of the Hostinger version
+/hostinger/inc/mailbox.php
