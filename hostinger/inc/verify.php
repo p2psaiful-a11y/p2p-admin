@@ -25,6 +25,10 @@ function code_row(string $uid): stdClass { return json_decode(meta(code_key($uid
 function code_save(string $uid, stdClass $c): void { q('REPLACE INTO p2p_meta (k,v) VALUES (?,?)', [code_key($uid), jenc($c)]); }
 function code_clear(string $uid): void { q('DELETE FROM p2p_meta WHERE k=?', [code_key($uid)]); }
 
+function code_text(string $uid, string $code): string {
+  $name = q('SELECT name FROM p2p_users WHERE id=?', [$uid])->fetch()->name ?? '';
+  return "Hello $name,\n\nUse this code to finish signing in to P2P Admin:\n\n$code\n\nThe code works for 10 minutes. If you did not try to sign in, please tell your admin.\n\nP2P Admin";
+}
 /* Emails a new code. Throws Denied with a message for the person when it can't. */
 function send_code(string $uid): void {
   $email = (string) (doc_get('staff', $uid)->email ?? '');
@@ -41,7 +45,7 @@ function send_code(string $uid): void {
   });
   if ($no) throw new Denied($no);
   try {
-    send_mail($email, "$code is your P2P Admin code", "Your P2P Admin verification code is:\n\n$code\n\nIt works for 10 minutes. If you did not try to sign in, tell your admin.");
+    send_mail($email, 'Your P2P Admin sign-in code', code_text($uid, $code));
   } catch (Throwable $e) {
     error_log('P2P Admin mail: ' . $e->getMessage());
     tx(function () use ($uid) { $c = code_row($uid); unset($c->h); $c->s = 0; $c->c--; code_save($uid, $c); });
@@ -77,7 +81,7 @@ function mailbox_save(array $m): void {
   if (!rename($tmp, $f)) throw new RuntimeException('mailbox not written');
   if (function_exists('opcache_invalidate')) @opcache_invalidate($f, true);
 }
-/* Sends one plain text email through the mailbox's own mail server, always encrypted. */
+/* Sends one email, as plain text and as simple HTML (mail filters trust that more than a lone encoded text), through the mailbox's own mail server, always encrypted. */
 function send_mail(string $to, string $subject, string $text, ?array $m = null): void {
   $m ??= mailbox(); if (!$m) throw new Denied('No mailbox is set up for sending.');
   $ssl = (int) $m['port'] === 465;
@@ -105,9 +109,13 @@ function send_mail(string $to, string $subject, string $text, ?array $m = null):
     $cmd(base64_encode($m['pass']), [235], 'The mailbox address or its password is not right.');
     $cmd("MAIL FROM:<$from>", [250], $bad); $cmd("RCPT TO:<$to>", [250, 251], 'The mail server refused this email address.');
     $cmd('DATA', [354], $bad);
-    $enc = fn(string $x) => '=?UTF-8?B?' . base64_encode($x) . '?=';
+    $enc = fn(string $x) => preg_match('/^[A-Za-z0-9 -]+$/', $x) ? $x : '=?UTF-8?B?' . base64_encode($x) . '?=';
+    $part = fn(string $type, string $x) => "Content-Type: text/$type; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" . preg_replace('/^\./m', '=2E', quoted_printable_encode(str_replace("\n", "\r\n", $x))) . "\r\n";
+    $html = '<!DOCTYPE html><html lang="en"><body style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#0a0a0a">' .
+      implode('', array_map(fn($p) => preg_match('/^\d{6}$/', $p) ? "<p style=\"font-size:26px;font-weight:bold;letter-spacing:4px\">$p</p>" : '<p>' . h($p) . '</p>', explode("\n\n", $text))) . '</body></html>';
+    $b = 'p2p' . bin2hex(random_bytes(12));
     $cmd(implode("\r\n", ['Date: ' . date('r'), 'From: ' . $enc($m['name']) . " <$from>", "To: <$to>", 'Subject: ' . $enc($subject), 'Message-ID: <' . bin2hex(random_bytes(16)) . "@$dom>",
-      'Auto-Submitted: auto-generated', 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', rtrim(chunk_split(base64_encode($text)))]) . "\r\n.", [250], $bad);
+      'Auto-Submitted: auto-generated', 'MIME-Version: 1.0', "Content-Type: multipart/alternative; boundary=\"$b\"", '', "--$b", $part('plain', $text) . "--$b", $part('html', $html) . "--$b--"]) . "\r\n.", [250], $bad);
     fwrite($s, "QUIT\r\n");
   } finally { fclose($s); }
 }

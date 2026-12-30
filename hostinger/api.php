@@ -159,7 +159,7 @@ function mailbox_set(stdClass $u, stdClass $in): array {
     $pass = $old['pass'];
   }
   $m = ['host' => $host, 'port' => $port, 'user' => $user, 'pass' => $pass, 'name' => mb_substr(trim((string) ($in->name ?? '')), 0, 60) ?: 'P2P Admin'];
-  send_mail($to, 'P2P Admin test email', "This is a test from P2P Admin. Sending works.\n\nIf this email was in the spam folder, codes for your users will land there too.", $m);
+  send_mail($to, 'P2P Admin mailbox is ready', "Hello {$u->name},\n\nP2P Admin can now send sign-in codes to your users from this address.\n\nPlease check that this message arrived in your inbox before you turn email verification on.\n\nP2P Admin", $m);
   mailbox_save($m);
   return mail_info();
 }
