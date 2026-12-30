@@ -15,6 +15,7 @@ try {
   if ($a !== 'account' && $a !== 'logout') session_write_close();
 
   if ($a === 'upload') out(upload($u));
+  if ($a === 'avatar') out(avatar($u));
   $raw = (string) file_get_contents('php://input');
   if (strlen($raw) > 524288) throw new Denied('This record is too large.');
   $in = json_decode($raw === '' ? '{}' : $raw, false, 40);
@@ -50,16 +51,18 @@ try {
     case 'user_remove': {
       $id = (string) ($in->id ?? '');
       if ($u->role !== 'admin' || $id === $u->id) throw new Denied('Only an Admin can remove a user.');
-      out(tx(function (int $rev) use ($id) {
+      $photo = doc_get('avatars', $id)->f ?? null;
+      $r = tx(function (int $rev) use ($id) {
         if (q('SELECT owner FROM p2p_users WHERE id=?', [$id])->fetch()?->owner) throw new Denied('The main admin cannot be removed.');
         q('UPDATE p2p_users SET login=NULL, pass=NULL, sver=sver+1 WHERE id=?', [$id]);
-        doc_del('staff', $id, $rev);
+        doc_del('staff', $id, $rev); doc_del('avatars', $id, $rev);
         return ['c' => 'staff', 'id' => $id, 'rev' => $rev, 'd' => null];
-      }));
+      });
+      drop_photo($photo); out($r);
     }
     case 'account': out(account($u, $in));
     case 'logout': $_SESSION = []; session_destroy(); out(['ok' => 1]);
-    case 'backup': if ($u->role !== 'admin') throw new Denied('Only an Admin can download a backup.'); out(export_all());
+    case 'backup': if ($u->role !== 'admin') throw new Denied('Only an Admin can download a backup.'); out(export_all($u));
   }
   out(['error' => 'Unknown action'], 404);
 } catch (Denied $e) { out(['error' => $e->getMessage(), 'code' => 'denied'], 422); }
@@ -67,7 +70,7 @@ catch (Throwable $e) { error_log('P2P Admin: ' . $e); out(['error' => "Couldn't 
 
 function sync(stdClass $u, stdClass $in): array {
   $rev = (int) meta('rev');
-  $scope = md5(meta('epoch') . "|{$u->id}|{$u->role}|{$u->concern}");
+  $scope = md5(meta('epoch') . "|{$u->id}|{$u->role}|{$u->concern}|" . (int) $u->owner);
   $full = ($in->scope ?? '') !== $scope; $since = $full ? 0 : (int) ($in->since ?? 0);
   $o = ['rev' => $rev, 'scope' => $scope, 'full' => $full, 'docs' => []];
   if ($full || $rev > $since) {
@@ -98,6 +101,27 @@ function upload(stdClass $u): array {
   q('INSERT INTO p2p_files (id,name,type,size,by_id,at) VALUES (?,?,?,?,?,?)', [$id, mb_substr(basename((string) $f['name']), 0, 190), $type, $f['size'], $u->id, now_ms()]);
   return ['id' => $id, 'url' => "file.php?id=$id", 'contentType' => $type, 'sizeBytes' => (int) $f['size']];
 }
+/* Profile photo of the signed-in user. The page sends a small square JPEG; no file means remove the photo. */
+function avatar(stdClass $u): array {
+  $f = $_FILES['file'] ?? null; $new = null;
+  if ($f) {
+    if ($f['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($f['tmp_name'])) throw new Denied("Couldn't upload the photo. Please try again.");
+    $i = $f['size'] <= 512000 ? @getimagesize($f['tmp_name']) : false;
+    if (!$i || $i[2] !== IMAGETYPE_JPEG || $i[0] > 1024 || $i[1] > 1024) throw new Denied('This photo could not be used. Please choose another one.');
+    $new = new_id('a');
+    if (!move_uploaded_file($f['tmp_name'], __DIR__ . "/storage/$new")) throw new RuntimeException('storage folder is not writable');
+  }
+  try {
+    [$old, $r] = tx(function (int $rev) use ($u, $new) {
+      $old = doc_get('avatars', $u->id)->f ?? null; $d = $new ? (object) ['f' => $new, 'at' => now_ms()] : null;
+      if ($d) doc_put('avatars', $u->id, $d, $rev); else doc_del('avatars', $u->id, $rev);
+      return [$old, ['c' => 'avatars', 'id' => $u->id, 'rev' => $rev, 'd' => $d]];
+    });
+  } catch (Throwable $e) { drop_photo($new); throw $e; }
+  drop_photo($old);
+  return $r;
+}
+function drop_photo(?string $f): void { if (valid_id($f)) @unlink(__DIR__ . "/storage/$f"); }
 function clean_login(string $s): string {
   $s = mb_strtolower(trim($s));
   if (!preg_match('/^[a-z0-9._@+-]{3,120}$/', $s)) throw new Denied('Use an email, or a username of 3 or more letters and numbers without spaces.');

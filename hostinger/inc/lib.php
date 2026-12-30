@@ -128,9 +128,10 @@ function req_visible(stdClass $u, ?stdClass $r): bool {
 }
 /* The record as this user may see it, or null. */
 function view_doc(stdClass $u, string $coll, string $id, stdClass $d): ?stdClass {
+  if ($coll === 'log' && !$u->owner) return null; // the activity log is for the main admin only
   if ($u->role !== 'executive') return $d;
   switch ($coll) {
-    case 'concerns': case 'cfg': return $d;
+    case 'concerns': case 'cfg': case 'avatars': return $d;
     case 'staff': return $id === $u->id ? $d : null;
     case 'requests': return req_visible($u, $d) ? $d : null;
     case 'expenses': return $u->concern !== '' && ($d->concernId ?? '') === $u->concern ? $d : null;
@@ -357,13 +358,14 @@ function write_delete(stdClass $u, string $path, int $rev): array {
 }
 
 /* ---------- backup in, backup out ---------- */
-function export_all(): stdClass {
+function export_all(stdClass $u): stdClass {
   $o = (object) ['app' => 'P2P Admin', 'format' => 2, 'exported' => gmdate('c'), 'owner' => q('SELECT id FROM p2p_users WHERE owner=1')->fetch()->id ?? null,
     'users' => q('SELECT id,name,login FROM p2p_users')->fetchAll(), 'cfg' => doc_get('cfg', 'app') ?? new stdClass, 'counters' => new stdClass, 'comments' => new stdClass];
   foreach (COLS as $c) $o->$c = [];
   foreach (q("SELECT k,v FROM p2p_meta WHERE k LIKE 'req-%'") as $r) $o->counters->{$r->k} = (int) $r->v;
   foreach (q('SELECT coll,id,data FROM p2p_docs WHERE deleted=0') as $r) {
     $d = json_decode($r->data); $d->id = $r->id;
+    if ($r->coll === 'log' && !$u->owner) continue;
     if (in_array($r->coll, COLS, true)) $o->{$r->coll}[] = $d;
     elseif (preg_match('#^requests/(.+)/comments$#', $r->coll, $m)) $o->comments->{$m[1]}[] = $d;
   }
