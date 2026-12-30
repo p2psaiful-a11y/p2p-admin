@@ -24,7 +24,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   elseif ($cnt($kl) >= 8 || $cnt($ki) >= 60) $err = 'Too many tries. Please wait 15 minutes.';
   else {
     $u = q('SELECT id,name,login,owner,sver,pass FROM p2p_users WHERE login=? AND pass IS NOT NULL', [$login])->fetch();
-    $good = password_verify($pass, $u->pass ?? '$2y$10$H2m33llsCY135lVttbBuYO7/SyCi9n66AE0ayWdzvqqLazA5cbOnS');
+    // An unknown username takes as long as a wrong password, so the reply time doesn't tell which usernames exist.
+    $good = $u ? password_verify($pass, $u->pass) : (bool) password_hash(hash('sha256', $pass), PASSWORD_DEFAULT);
     if (!$u || !$good) { q('INSERT INTO p2p_attempts (k,at) VALUES (?,?),(?,?)', [$kl, now_ms(), $ki, now_ms()]); $err = 'The email, username or password is not right.'; }
     elseif (!with_role($u)) $err = 'Your access has been turned off. Please contact an admin.';
     else {

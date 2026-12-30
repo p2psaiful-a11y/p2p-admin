@@ -92,6 +92,7 @@ function upload(stdClass $u): array {
   if ($f['size'] > 31457280) throw new Denied('This file is too large (max 30 MB).');
   $type = (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
   if (!in_array($type, ['image/jpeg','image/png','image/webp','image/gif','application/pdf'], true)) throw new Denied('Please attach a photo (JPG/PNG) or a PDF.');
+  if ($u->role === 'executive' && (int) q('SELECT COUNT(*) c FROM p2p_files WHERE by_id=? AND at>?', [$u->id, now_ms() - 86400000])->fetch()->c >= 50) throw new Denied('Too many files today. Please try again tomorrow.');
   $id = new_id('f');
   if (!move_uploaded_file($f['tmp_name'], __DIR__ . "/storage/$id")) throw new RuntimeException('storage folder is not writable');
   q('INSERT INTO p2p_files (id,name,type,size,by_id,at) VALUES (?,?,?,?,?,?)', [$id, mb_substr(basename((string) $f['name']), 0, 190), $type, $f['size'], $u->id, now_ms()]);

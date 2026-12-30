@@ -23,3 +23,5 @@ Create `inc/reset.txt` holding only the new password, then open `login.php`. The
 ## Permissions
 `inc/lib.php` checks every read and write on the server: executives see only their concern, managers cannot edit or
 delete, only admins can, request history and the activity log can only grow, and approval needs the HOD scan.
+While a request is processed, managers can only add costs, stock and processing details; the requested items, the approved
+amount and the HOD copy stay as approved. A manager's approval limit also applies when the approved amount is left blank.
