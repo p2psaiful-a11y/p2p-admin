@@ -5,6 +5,12 @@ require __DIR__ . '/inc/lib.php';
 session_begin();
 $u = installed() ? current_user() : null; session_write_close();
 if ($u && isset($_GET['pad'])) { header('Content-Type: application/pdf'); header('Cache-Control: private, max-age=86400'); readfile(__DIR__ . '/app/pad.pdf'); exit; } // company letterhead: signed-in users only
+if ($u && isset($_GET['avatar'])) { // profile photos: any signed-in user, like names
+  $a = valid_id($_GET['avatar']) ? doc_get('avatars', $_GET['avatar']) : null; $path = __DIR__ . '/storage/' . ($a->f ?? '');
+  if (!$a || !valid_id($a->f ?? null) || !is_file($path)) { http_response_code(404); exit; }
+  header('X-Content-Type-Options: nosniff'); header("Content-Security-Policy: default-src 'none'"); header('Cache-Control: private, max-age=86400');
+  header('Content-Type: image/jpeg'); header('Content-Length: ' . filesize($path)); readfile($path); exit;
+}
 $id = $_GET['id'] ?? '';
 $f = $u && valid_id($id) ? q('SELECT * FROM p2p_files WHERE id=?', [$id])->fetch() : null;
 $ok = $f && ($u->role !== 'executive' || $f->by_id === $u->id);

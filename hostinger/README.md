@@ -14,13 +14,16 @@ so it runs on any Hostinger web plan. The Next.js app in the repository root is 
 Replace every file except `inc/config.php` and `storage/`.
 
 ## Backup
-Settings > Download backup saves all records as JSON (no passwords, no scans). Attached scans are in `storage/`.
+Settings > Download backup saves all records as JSON (no passwords, scans or profile photos). Only the main admin's
+backup includes the activity log. Attached scans are in `storage/`.
 Hostinger's own backups cover both files and database.
 
 ## Lost main admin password
 Create `inc/reset.txt` holding only the new password, then open `login.php`. The file is deleted after use.
 
 ## Permissions
+Only the main admin (the account made during setup) can see the activity log. The server does not send it to anyone else.
+Everyone sets their own profile photo under My account, and every signed-in user can see it.
 `inc/lib.php` checks every read and write on the server: executives see only their concern, managers cannot edit or
 delete, only admins can, request history and the activity log can only grow, and approval needs the HOD scan.
 While a request is processed, managers can only add costs, stock and processing details; the requested items, the approved

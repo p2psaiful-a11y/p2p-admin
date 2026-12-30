@@ -87,6 +87,7 @@
     nextTid: async () => (await call("nexttid")).tid,
     saveUser: async v => local(await call("user_save", v)),
     removeUser: async id => local(await call("user_remove", { id })),
+    avatar: async f => { const d = new FormData(); if (f) d.append("file", f, "photo.jpg"); return local(await call("avatar", null, d)); },
     account: v => call("account", v),
     backup: () => call("backup"),
     logout: async () => { gone = true; try { await call("logout"); } finally { location.href = "login.php"; } },
